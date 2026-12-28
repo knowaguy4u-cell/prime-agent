@@ -1347,6 +1347,21 @@ mod tests {
             .expect("supervisor"),
         );
 
+        let reaped_pid = || -> (u32, Option<String>) {
+            let mut cmd = if cfg!(windows) {
+                let mut c = std::process::Command::new("cmd");
+                c.args(["/C", "exit", "0"]);
+                c
+            } else {
+                std::process::Command::new("true")
+            };
+            let mut child = cmd.spawn().expect("spawn short-lived process");
+            let pid = child.id();
+            let start_id = crate::lease::get_process_start_id(pid);
+            let _ = child.wait();
+            (pid, start_id)
+        };
+
         for (index, (rest_json, expected)) in [
             (json!({ "rlmCloseReason": "shutdown" }), "shutdown"),
             (json!({ "rlmCloseReason": "replaced" }), "replaced"),
@@ -1356,14 +1371,15 @@ mod tests {
         .into_iter()
         .enumerate()
         {
+            let (pid, process_start_id) = reaped_pid();
             let worker_id = format!("w-reason-{index}");
             let session_file = sessions_dir.join(format!("{worker_id}.jsonl"));
             std::fs::write(&session_file, "").expect("session file");
             let descriptor = pa_types::daemon::DaemonWorkerDescriptor {
                 version: 1,
                 worker_id: worker_id.clone(),
-                pid: 0,
-                process_start_id: None,
+                pid,
+                process_start_id,
                 socket_path: dir
                     .path()
                     .join(format!("{worker_id}.sock"))
@@ -1403,7 +1419,9 @@ mod tests {
                 last_error: None,
                 rest: Map::default(),
             };
-            let descriptor_path = sessions_dir.join(format!("{worker_id}.worker.json"));
+            let descriptor_path = supervisor.descriptor_dir.join(format!("{worker_id}.json"));
+            crate::descriptor::persist_worker(&descriptor_path, &descriptor)
+                .expect("persist descriptor");
             let resident = ResidentWorker::new(worker_id.clone(), descriptor, descriptor_path);
             supervisor.registry.insert(resident.clone()).await;
 
