@@ -1334,35 +1334,106 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publish_session_closed_preserves_kill_close_reason_from_rest() {
+    async fn finish_plain_kill_stop_preserves_kill_close_reason_from_rest() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let supervisor = Supervisor::new(crate::supervisor::SupervisorOptions {
-            socket_path: dir.path().join("daemon.sock"),
-            agent_dir: dir.path().join("agent"),
-        })
-        .expect("supervisor");
+        let agent_dir = dir.path().join("agent");
+        let sessions_dir = agent_dir.join("sessions");
+        std::fs::create_dir_all(&sessions_dir).expect("sessions dir");
+        let supervisor = Arc::new(
+            Supervisor::new(crate::supervisor::SupervisorOptions {
+                socket_path: dir.path().join("daemon.sock"),
+                agent_dir: agent_dir.clone(),
+            })
+            .expect("supervisor"),
+        );
 
-        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        let client =
-            crate::supervisor::subscribers::ClientSubscriptions::new("c-reason".into(), tx);
-        client.attach(&supervisor.session_subscribers, "sess-reason");
-
-        for (rest_json, expected) in [
+        for (index, (rest_json, expected)) in [
             (json!({ "rlmCloseReason": "shutdown" }), "shutdown"),
             (json!({ "rlmCloseReason": "replaced" }), "replaced"),
             (json!({ "rlmCloseReason": "" }), "killed"),
             (json!({}), "killed"),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let worker_id = format!("w-reason-{index}");
+            let session_file = sessions_dir.join(format!("{worker_id}.jsonl"));
+            std::fs::write(&session_file, "").expect("session file");
+            let descriptor = pa_types::daemon::DaemonWorkerDescriptor {
+                version: 1,
+                worker_id: worker_id.clone(),
+                pid: 0,
+                process_start_id: None,
+                socket_path: dir
+                    .path()
+                    .join(format!("{worker_id}.sock"))
+                    .to_string_lossy()
+                    .into_owned(),
+                recovery_journal_path: dir
+                    .path()
+                    .join(format!("{worker_id}.journal.jsonl"))
+                    .to_string_lossy()
+                    .into_owned(),
+                orphan_process_journal_path: None,
+                supervisor_socket_path: dir
+                    .path()
+                    .join("daemon.sock")
+                    .to_string_lossy()
+                    .into_owned(),
+                authentication_token: "token".to_string(),
+                worker_instance_id: None,
+                root_active_session_id: worker_id.clone(),
+                owner_client_id: None,
+                root_session_id: Some(format!("sess-{index}")),
+                session_file: Some(session_file.to_string_lossy().into_owned()),
+                session_dir: Some(sessions_dir.to_string_lossy().into_owned()),
+                telemetry_disabled: None,
+                created_at: "t".to_string(),
+                updated_at: "t".to_string(),
+                lifecycle: pa_types::daemon::DaemonWorkerLifecycle::Ready,
+                create_command: pa_types::daemon::DurableDaemonCreateCommand {
+                    session_path: None,
+                    no_session: None,
+                    rest: Map::default(),
+                },
+                consecutive_failures: 0,
+                stop_requested_at: None,
+                archive_on_stop: None,
+                last_failure_at: None,
+                last_error: None,
+                rest: Map::default(),
+            };
+            let descriptor_path = sessions_dir.join(format!("{worker_id}.worker.json"));
+            let resident = ResidentWorker::new(worker_id.clone(), descriptor, descriptor_path);
+            supervisor.registry.insert(resident.clone()).await;
+
+            let (sup_tx, mut sup_rx) = tokio::sync::mpsc::channel(4);
+            let (dir_tx, mut dir_rx) = tokio::sync::mpsc::channel(4);
+            let sup_client = crate::supervisor::subscribers::ClientSubscriptions::new(
+                format!("c-sup-{index}"),
+                sup_tx,
+            );
+            let dir_client = crate::supervisor::subscribers::ClientSubscriptions::new(
+                format!("c-dir-{index}"),
+                dir_tx,
+            );
+            sup_client.attach(&supervisor.session_subscribers, &worker_id);
+            dir_client.attach_direct(&supervisor.direct_session_subscribers, &worker_id);
+
             let rest = rest_json.as_object().expect("rest map");
-            let reason =
-                crate::worker::env::KillCloseReason::from_rest(rest).session_closed_reason();
-            supervisor
-                .publish_session_closed("sess-reason", reason)
-                .await;
-            let frame = rx.try_recv().expect("session_closed frame");
-            assert_eq!(frame["type"], "session_closed");
-            assert_eq!(frame["activeSessionId"], "sess-reason");
-            assert_eq!(frame["reason"], expected);
+            assert!(
+                supervisor.finish_plain_kill_stop(&resident, rest).await,
+                "finish_plain_kill_stop must succeed for {expected}"
+            );
+
+            for frame in [
+                sup_rx.try_recv().expect("supervisor session_closed"),
+                dir_rx.try_recv().expect("direct session_closed"),
+            ] {
+                assert_eq!(frame["type"], "session_closed");
+                assert_eq!(frame["activeSessionId"], worker_id);
+                assert_eq!(frame["reason"], expected);
+            }
         }
     }
 }
