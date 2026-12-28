@@ -1378,7 +1378,7 @@ mod tests {
             let descriptor = pa_types::daemon::DaemonWorkerDescriptor {
                 version: 1,
                 worker_id: worker_id.clone(),
-                pid,
+                pid: u64::from(pid),
                 process_start_id,
                 socket_path: dir
                     .path()
