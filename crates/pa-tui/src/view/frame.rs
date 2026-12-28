@@ -209,6 +209,29 @@ impl AgentView {
         }
         // The hover affordance (operator directive 2026-09-26): the hovered card row brightens,
         // revalidated against THIS frame's click surface.
+        // A paused viewport carries the follow hint over the last window row — only when
+        // following would actually scroll (operator directive 2026-09-26).
+        if !self.following && !self.window_shows_tail && window_height > 0 {
+            let hint_row = top_rows + window_height - 1;
+            if let Some(row) = frame.get_mut(hint_row) {
+                let key = self
+                    .editor
+                    .keybindings()
+                    .first_key("tui.viewport.follow")
+                    .unwrap_or_else(|| "ctrl+shift+down".to_string());
+                let label = format!(" {key} to follow ");
+                *row = composite_follow_hint(row, &label, width);
+                let label_width = str_width(&label);
+                let col = width.saturating_sub(label_width) / 2;
+                let end_col = col.saturating_add(label_width).min(width);
+                if col < end_col {
+                    self.click.record_follow_hint(click::FollowHintRegion {
+                        screen_row: hint_row,
+                        cols: col..end_col,
+                    });
+                }
+            }
+        }
         if let Some((row, col)) = self.hover_pos {
             match self.click_target_at(row, col) {
                 Some(
@@ -229,22 +252,18 @@ impl AgentView {
                         }
                     }
                 }
+                Some(click::ClickAction::FollowViewport) => {
+                    if let Some(hint) = &self.click.follow_hint {
+                        if let Some(line) = frame.get_mut(row) {
+                            let (mut markers, mut rest) =
+                                crate::osc133::split_leading_markers(line);
+                            self.theme.paint_hover_band(&mut rest, hint.cols.clone());
+                            markers.extend(rest);
+                            *line = markers;
+                        }
+                    }
+                }
                 _ => self.hover_pos = None,
-            }
-        }
-        // A paused viewport carries the follow hint over the last window row — only when
-        // following would actually scroll (operator directive 2026-09-26).
-        if !self.following && !self.window_shows_tail {
-            if let Some(row) = frame.get_mut(window_height) {
-                let key = self
-                    .editor
-                    .keybindings()
-                    .first_key("tui.viewport.follow")
-                    .unwrap_or_else(|| "ctrl+shift+down".to_string());
-                let label = format!(" {key} to follow ");
-                *row = composite_follow_hint(row, &label, width);
-                // The hint's row never reads as the content beneath it.
-                self.click.mask_rows(window_height, window_height + 1);
             }
         }
         self.frame_rows = frame.len();
