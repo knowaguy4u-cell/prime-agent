@@ -655,17 +655,12 @@ impl Supervisor {
         }
         // Guarantee terminal `session_closed` delivery even if the worker exited
         // before its own fan-out task flushed to supervisor or direct clients.
-        self.publish_session_closed(
-            &active_id,
-            crate::protocol::DaemonSessionClosedReason::Killed,
-        )
-        .await;
+        let close_reason =
+            crate::worker::env::KillCloseReason::from_rest(rest).session_closed_reason();
+        self.publish_session_closed(&active_id, close_reason).await;
         if resident.worker_id != active_id {
-            self.publish_session_closed(
-                &resident.worker_id,
-                crate::protocol::DaemonSessionClosedReason::Killed,
-            )
-            .await;
+            self.publish_session_closed(&resident.worker_id, close_reason)
+                .await;
         }
         // The archived-stop finalize (the plain kill's durable half): the killed tree's
         // scheduled jobs cancel durably and the root file carries the `archived` state, so
@@ -1335,6 +1330,39 @@ mod tests {
             assert_eq!(frame["type"], "session_closed");
             assert_eq!(frame["activeSessionId"], "sess-1");
             assert_eq!(frame["reason"], "killed");
+        }
+    }
+
+    #[tokio::test]
+    async fn publish_session_closed_preserves_kill_close_reason_from_rest() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let supervisor = Supervisor::new(crate::supervisor::SupervisorOptions {
+            socket_path: dir.path().join("daemon.sock"),
+            agent_dir: dir.path().join("agent"),
+        })
+        .expect("supervisor");
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let client =
+            crate::supervisor::subscribers::ClientSubscriptions::new("c-reason".into(), tx);
+        client.attach(&supervisor.session_subscribers, "sess-reason");
+
+        for (rest_json, expected) in [
+            (json!({ "rlmCloseReason": "shutdown" }), "shutdown"),
+            (json!({ "rlmCloseReason": "replaced" }), "replaced"),
+            (json!({ "rlmCloseReason": "" }), "killed"),
+            (json!({}), "killed"),
+        ] {
+            let rest = rest_json.as_object().expect("rest map");
+            let reason =
+                crate::worker::env::KillCloseReason::from_rest(rest).session_closed_reason();
+            supervisor
+                .publish_session_closed("sess-reason", reason)
+                .await;
+            let frame = rx.try_recv().expect("session_closed frame");
+            assert_eq!(frame["type"], "session_closed");
+            assert_eq!(frame["activeSessionId"], "sess-reason");
+            assert_eq!(frame["reason"], expected);
         }
     }
 }
