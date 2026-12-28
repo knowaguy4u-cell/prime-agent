@@ -1373,8 +1373,7 @@ mod tests {
         {
             let (pid, process_start_id) = reaped_pid();
             let worker_id = format!("w-reason-{index}");
-            let session_file = sessions_dir.join(format!("{worker_id}.jsonl"));
-            std::fs::write(&session_file, "").expect("session file");
+
             let descriptor = pa_types::daemon::DaemonWorkerDescriptor {
                 version: 1,
                 worker_id: worker_id.clone(),
@@ -1401,7 +1400,7 @@ mod tests {
                 root_active_session_id: worker_id.clone(),
                 owner_client_id: None,
                 root_session_id: Some(format!("sess-{index}")),
-                session_file: Some(session_file.to_string_lossy().into_owned()),
+                session_file: None,
                 session_dir: Some(sessions_dir.to_string_lossy().into_owned()),
                 telemetry_disabled: None,
                 created_at: "t".to_string(),
