@@ -949,10 +949,44 @@ mod tests {
         let hovered = view.render_frame(80, 24);
         let light = view.theme.hover_row_style().bg;
         assert!(
-            hovered[hint.screen_row]
-                .iter()
-                .any(|span| span.content.contains("to follow") && span.style.bg == light),
-            "hovered follow hint must carry the theme hover band"
+            hovered[hint.screen_row].iter().any(|span| {
+                span.content.contains("to follow")
+                    && span.style.bg == light
+                    && !span
+                        .style
+                        .add_modifier
+                        .contains(ratatui::style::Modifier::REVERSED)
+            }),
+            "hovered follow hint must carry the visible theme hover band without REVERSED"
+        );
+        view.frame_links.push(crate::hyperlinks::LinkRange {
+            row: hint.screen_row,
+            start_col: 0,
+            end_col: 80,
+            url: "https://example.com".to_string(),
+        });
+        assert_eq!(
+            view.hyperlink_at(hint.screen_row, hint.cols.start),
+            None,
+            "underlying or carried OSC 8 link must not steal follow hint clicks"
+        );
+        let wide_row = vec![crate::Span::raw("界".repeat(40))];
+        let label = " ctrl+shift+down to follow ";
+        let expected_col = (80 - crate::width::str_width(label)) / 2;
+        let composited = crate::view::frame::composite_follow_hint(&wide_row, label, 80);
+        let mut cursor_col = 0usize;
+        let mut pill_start = None;
+        for span in &composited {
+            if span.content == label {
+                pill_start = Some(cursor_col);
+                break;
+            }
+            cursor_col += crate::width::str_width(&span.content);
+        }
+        assert_eq!(
+            pill_start,
+            Some(expected_col),
+            "wide glyphs straddling the left boundary must not shift the follow hint"
         );
 
         view.scroll_to_bottom();
