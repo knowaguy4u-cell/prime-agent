@@ -970,7 +970,7 @@ mod tests {
             None,
             "underlying or carried OSC 8 link must not steal follow hint clicks"
         );
-        let wide_row = vec![crate::Span::raw("界".repeat(40))];
+        let wide_row = vec![crate::Span::raw(format!("a{}", "界".repeat(39)))];
         let label = " ctrl+shift+down to follow ";
         let expected_col = (80 - crate::width::str_width(label)) / 2;
         let composited = crate::view::frame::composite_follow_hint(&wide_row, label, 80);
